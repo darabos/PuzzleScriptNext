@@ -32,6 +32,25 @@ let lastSpritesRef = null;  // Track sprites array to detect recompilation
 let keyLight = null;     // Main shadow-casting light (warm)
 let fillLight = null;    // Soft fill light (cool)
 
+// Post-processing (depth of field)
+let composer = null;            // EffectComposer for post-processing
+let bokehPass = null;           // BokehPass for depth of field
+
+/**
+ * Render the 3D scene, using the post-processing composer if available.
+ */
+function render3DScene() {
+    if (composer) {
+        // Update DoF focus to match camera distance to scene center
+        if (bokehPass) {
+            bokehPass.uniforms['focus'].value = cameraDistance;
+        }
+        composer.render();
+    } else {
+        renderer3d.render(scene3d, camera3d);
+    }
+}
+
 // Dust particle system
 let dustParticles = null;       // THREE.Points object for dust motes
 let dustPositions = null;       // Float32Array of dust positions
@@ -448,6 +467,28 @@ function init3DRenderer() {
     });
     addInstancedUvRotation(spriteMaterial);
 
+    // === POST-PROCESSING (Depth of Field) ===
+    // Load asynchronously — rendering works without it until it's ready
+    Promise.all([
+        import('three/addons/postprocessing/EffectComposer.js'),
+        import('three/addons/postprocessing/RenderPass.js'),
+        import('three/addons/postprocessing/BokehPass.js'),
+    ]).then(([{ EffectComposer }, { RenderPass }, { BokehPass }]) => {
+        composer = new EffectComposer(renderer3d);
+        composer.addPass(new RenderPass(scene3d, camera3d));
+
+        bokehPass = new BokehPass(scene3d, camera3d, {
+            focus: cameraDistance,
+            aperture: 0.002,
+            maxblur: 0.01
+        });
+        composer.addPass(bokehPass);
+        composer.setSize(container3d.clientWidth, container3d.clientHeight);
+        console.log('Depth of field enabled');
+    }).catch(e => {
+        console.log('Post-processing not available, skipping DoF:', e.message);
+    });
+
     // === DUST PARTICLE SYSTEM ===
     initDustParticles();
 
@@ -467,6 +508,9 @@ function onWindowResize3D() {
     camera3d.aspect = container3d.clientWidth / container3d.clientHeight;
     camera3d.updateProjectionMatrix();
     renderer3d.setSize(container3d.clientWidth, container3d.clientHeight);
+    if (composer) {
+        composer.setSize(container3d.clientWidth, container3d.clientHeight);
+    }
 }
 
 /**
@@ -1444,7 +1488,7 @@ function animate3D() {
     updateDustParticles();
 
     // Render the scene
-    renderer3d.render(scene3d, camera3d);
+    render3DScene();
 
     if (t < 1) {
         animationFrameId = requestAnimationFrame(animate3D);
@@ -1609,7 +1653,7 @@ function redraw3D() {
 
     // Get current level data
     if (!curLevel || !curLevel.width || !curLevel.height) {
-        renderer3d.render(scene3d, camera3d);
+        render3DScene();
         return true;
     }
 
@@ -1788,7 +1832,7 @@ function redraw3D() {
         animate3D();
     } else {
         // No animation, just render once
-        renderer3d.render(scene3d, camera3d);
+        render3DScene();
     }
 
     return true;
