@@ -32,6 +32,14 @@ let lastSpritesRef = null;  // Track sprites array to detect recompilation
 let keyLight = null;     // Main shadow-casting light (warm)
 let fillLight = null;    // Soft fill light (cool)
 
+// Dust particle system
+let dustParticles = null;       // THREE.Points object for dust motes
+let dustPositions = null;       // Float32Array of dust positions
+let dustVelocities = null;      // Float32Array of dust velocities
+let dustOpacities = null;       // Float32Array of per-particle opacity
+const DUST_COUNT = 120;         // Number of dust particles
+let dustBounds = { x: 10, y: 8, z: 10 };  // Dust volume half-extents
+
 // Animation system
 let previousLevelState = null;  // Snapshot of level.objects before move
 let animationStartTime = 0;     // When current animation started
@@ -58,6 +66,116 @@ let isMouseDragging = false;
 let lastMouseX = 0;
 let lastMouseY = 0;
 const ORBIT_SENSITIVITY = 0.01;
+
+/**
+ * Initialize the dust particle system.
+ * Creates small specks that drift downward, visible in sunlight.
+ */
+function initDustParticles() {
+    const count = DUST_COUNT;
+    const positions = new Float32Array(count * 3);
+    const opacities = new Float32Array(count);
+    const velocities = new Float32Array(count * 3);
+
+    for (let i = 0; i < count; i++) {
+        positions[i * 3]     = (Math.random() - 0.5) * 2 * dustBounds.x;
+        positions[i * 3 + 1] = Math.random() * dustBounds.y;
+        positions[i * 3 + 2] = (Math.random() - 0.5) * 2 * dustBounds.z;
+
+        // Slow downward drift with slight horizontal wander
+        velocities[i * 3]     = (Math.random() - 0.5) * 0.02;
+        velocities[i * 3 + 1] = -(0.02 + Math.random() * 0.03);
+        velocities[i * 3 + 2] = (Math.random() - 0.5) * 0.02;
+
+        opacities[i] = Math.random();
+    }
+
+    dustPositions = positions;
+    dustVelocities = velocities;
+    dustOpacities = opacities;
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aOpacity', new THREE.BufferAttribute(opacities, 1));
+
+    const material = new THREE.ShaderMaterial({
+        uniforms: {
+            uColor: { value: new THREE.Color(0xffeedd) },
+            uSize: { value: 2.5 * window.devicePixelRatio },
+        },
+        vertexShader: `
+            attribute float aOpacity;
+            varying float vOpacity;
+            uniform float uSize;
+            void main() {
+                vOpacity = aOpacity;
+                vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                gl_PointSize = uSize * (80.0 / -mvPosition.z);
+                gl_Position = projectionMatrix * mvPosition;
+            }
+        `,
+        fragmentShader: `
+            uniform vec3 uColor;
+            varying float vOpacity;
+            void main() {
+                // Soft circle
+                float d = length(gl_PointCoord - vec2(0.5));
+                if (d > 0.5) discard;
+                float alpha = smoothstep(0.5, 0.15, d) * vOpacity * 0.6;
+                gl_FragColor = vec4(uColor, alpha);
+            }
+        `,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+    });
+
+    dustParticles = new THREE.Points(geometry, material);
+    dustParticles.frustumCulled = false;
+    scene3d.add(dustParticles);
+}
+
+/**
+ * Update dust particle positions each frame.
+ */
+function updateDustParticles() {
+    if (!dustParticles || !dustPositions) return;
+
+    const bx = dustBounds.x;
+    const by = dustBounds.y;
+    const bz = dustBounds.z;
+    const count = DUST_COUNT;
+    const time = performance.now() * 0.001;
+
+    for (let i = 0; i < count; i++) {
+        const i3 = i * 3;
+
+        // Add gentle sine-wave wander
+        const wander = Math.sin(time * 0.5 + i * 1.7) * 0.003;
+        dustPositions[i3]     += dustVelocities[i3] + wander;
+        dustPositions[i3 + 1] += dustVelocities[i3 + 1];
+        dustPositions[i3 + 2] += dustVelocities[i3 + 2] + Math.cos(time * 0.4 + i * 2.3) * 0.003;
+
+        // Wrap particles that fall below ground back to top
+        if (dustPositions[i3 + 1] < -1) {
+            dustPositions[i3 + 1] = by;
+            dustPositions[i3]     = (Math.random() - 0.5) * 2 * bx;
+            dustPositions[i3 + 2] = (Math.random() - 0.5) * 2 * bz;
+        }
+        // Wrap horizontal bounds
+        if (dustPositions[i3] > bx) dustPositions[i3] = -bx;
+        if (dustPositions[i3] < -bx) dustPositions[i3] = bx;
+        if (dustPositions[i3 + 2] > bz) dustPositions[i3 + 2] = -bz;
+        if (dustPositions[i3 + 2] < -bz) dustPositions[i3 + 2] = bz;
+
+        // Brighten particles on the key-light side (positive X, upper Y)
+        const lightBias = dustPositions[i3] / bx * 0.3 + dustPositions[i3 + 1] / by * 0.3 + 0.4;
+        dustOpacities[i] = Math.max(0, Math.min(1, lightBias + Math.sin(time + i) * 0.15));
+    }
+
+    dustParticles.geometry.attributes.position.needsUpdate = true;
+    dustParticles.geometry.attributes.aOpacity.needsUpdate = true;
+}
 
 /**
  * Add per-instance UV rotation to a material using onBeforeCompile.
@@ -122,7 +240,7 @@ function addInstancedUvRotation(material) {
                     rotatedUv.x * uvSin + rotatedUv.y * uvCos
                 );
                 vec4 texelColor = texture2D( map, rotatedUv );
-                diffuseColor.rgb = mix(diffuseColor.rgb, texelColor.rgb, texelColor.a*0.7);
+                diffuseColor.rgb = mix(diffuseColor.rgb, texelColor.rgb, pow(texelColor.a, 2.)*1.5);
             }
             #endif
             `
@@ -142,7 +260,7 @@ function addInstancedUvRotation(material) {
                     rotatedUv.x * uvSin + rotatedUv.y * uvCos
                 );
                 vec4 texelRoughness = texture2D( roughnessMap, rotatedUv );
-                roughnessFactor *= texelRoughness.g;
+                roughnessFactor = 2. * (0.1 + texelRoughness.g);
             }
             #endif
             `
@@ -329,6 +447,9 @@ function init3DRenderer() {
         metalness: 0.0,
     });
     addInstancedUvRotation(spriteMaterial);
+
+    // === DUST PARTICLE SYSTEM ===
+    initDustParticles();
 
     // Handle window resize
     window.addEventListener('resize', onWindowResize3D, false);
@@ -1319,6 +1440,9 @@ function animate3D() {
         anim.mesh.instanceMatrix.needsUpdate = true;
     }
 
+    // Update dust motes
+    updateDustParticles();
+
     // Render the scene
     renderer3d.render(scene3d, camera3d);
 
@@ -1645,6 +1769,17 @@ function redraw3D() {
 
     // Remove meshes that are no longer needed
     endRedraw3D();
+
+    // Update dust bounds to match the visible level area
+    if (dustParticles) {
+        const shadowSize = Math.max(visibleWidth, visibleHeight) * state.sprite_size * 0.7;
+        dustBounds.x = shadowSize * 0.8;
+        dustBounds.y = shadowSize * 3 * SPRITE_HEIGHT;
+        dustBounds.z = shadowSize * 0.8;
+    }
+
+    // Update dust motes
+    updateDustParticles();
 
     // Start animation if we have movements
     if (animatedMeshes.length > 0) {
