@@ -32,20 +32,58 @@ let lastSpritesRef = null;  // Track sprites array to detect recompilation
 let keyLight = null;     // Main shadow-casting light (warm)
 let fillLight = null;    // Soft fill light (cool)
 
-// Post-processing (depth of field)
-let composer = null;            // EffectComposer for post-processing
-let bokehPass = null;           // BokehPass for depth of field
+// Post-processing (depth of field) — manual pipeline using BokehShader2
+let dofEnabled = false;          // Whether DoF post-processing is ready
+let dofColorRT = null;           // Render target for scene color
+let dofDepthRT = null;           // Render target for linear depth
+let dofDepthMaterial = null;     // Shader material for depth pass
+let dofBokehMaterial = null;     // Shader material for bokeh composite
+let dofScene = null;             // Ortho scene with fullscreen quad
+let dofCamera = null;            // Ortho camera for fullscreen quad
+let dofBokehUniforms = null;     // Reference to bokeh uniforms for updates
 
 /**
- * Render the 3D scene, using the post-processing composer if available.
+ * Render the 3D scene, with depth-of-field post-processing if available.
  */
 function render3DScene() {
-    if (composer) {
-        // Update DoF focus to match camera distance to scene center
-        if (bokehPass) {
-            bokehPass.uniforms['focus'].value = cameraDistance;
-        }
-        composer.render();
+    if (dofEnabled) {
+        renderer3d.autoClear = false;
+        renderer3d.clear();
+
+        // Camera sees layers 0 (scene) and 1 (dust) for color pass
+        camera3d.layers.enable(1);
+
+        // 1. Render scene color into texture (all layers)
+        renderer3d.setRenderTarget(dofColorRT);
+        renderer3d.clear();
+        renderer3d.render(scene3d, camera3d);
+
+        // 2. Render linear depth into texture (layer 0 only — exclude dust)
+        camera3d.layers.disable(1);
+        scene3d.overrideMaterial = dofDepthMaterial;
+        renderer3d.setRenderTarget(dofDepthRT);
+        renderer3d.clear();
+        renderer3d.render(scene3d, camera3d);
+        scene3d.overrideMaterial = null;
+        camera3d.layers.enable(1);
+
+        // 3. Update focus distance and render bokeh composite to screen
+        // BokehDepthShader encodes depth as 1-smoothstep(near,far,viewZ).
+        // The bokeh shader decodes with linearize(). focalDepth must go through
+        // the same encode→decode chain so it matches the depth texture values.
+        const znear = camera3d.near;
+        const zfar = camera3d.far;
+        dofBokehUniforms['znear'].value = znear;
+        dofBokehUniforms['zfar'].value = zfar;
+        const t = Math.max(0, Math.min(1, (cameraDistance - znear) / (zfar - znear)));
+        const sd = t * t * (3 - 2 * t);  // smoothstep
+        const encoded = 1 - sd;
+        const focalDepth = -zfar * znear / (encoded * (zfar - znear) - zfar);  // linearize
+        dofBokehUniforms['focalDepth'].value = focalDepth;
+        renderer3d.setRenderTarget(null);
+        renderer3d.render(dofScene, dofCamera);
+
+        renderer3d.autoClear = true;
     } else {
         renderer3d.render(scene3d, camera3d);
     }
@@ -151,6 +189,7 @@ function initDustParticles() {
 
     dustParticles = new THREE.Points(geometry, material);
     dustParticles.frustumCulled = false;
+    dustParticles.layers.set(1);  // Layer 1: excluded from DoF depth pass
     scene3d.add(dustParticles);
 }
 
@@ -468,23 +507,60 @@ function init3DRenderer() {
     addInstancedUvRotation(spriteMaterial);
 
     // === POST-PROCESSING (Depth of Field) ===
-    // Load asynchronously — rendering works without it until it's ready
-    Promise.all([
-        import('three/addons/postprocessing/EffectComposer.js'),
-        import('three/addons/postprocessing/RenderPass.js'),
-        import('three/addons/postprocessing/BokehPass.js'),
-    ]).then(([{ EffectComposer }, { RenderPass }, { BokehPass }]) => {
-        composer = new EffectComposer(renderer3d);
-        composer.addPass(new RenderPass(scene3d, camera3d));
+    // Load BokehShader2 asynchronously — rendering works without it until ready
+    import('three/addons/shaders/BokehShader2.js').then(({ BokehShader, BokehDepthShader }) => {
+        const w = container3d.clientWidth;
+        const h = container3d.clientHeight;
 
-        bokehPass = new BokehPass(scene3d, camera3d, {
-            focus: cameraDistance,
-            aperture: 0.002,
-            maxblur: 0.01
+        // Render targets for color and depth
+        dofColorRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType });
+        dofDepthRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType });
+
+        // Depth material — writes linearized view-space depth
+        dofDepthMaterial = new THREE.ShaderMaterial({
+            uniforms: THREE.UniformsUtils.clone(BokehDepthShader.uniforms),
+            vertexShader: BokehDepthShader.vertexShader,
+            fragmentShader: BokehDepthShader.fragmentShader,
         });
-        composer.addPass(bokehPass);
-        composer.setSize(container3d.clientWidth, container3d.clientHeight);
-        console.log('Depth of field enabled');
+        dofDepthMaterial.uniforms['mNear'].value = camera3d.near;
+        dofDepthMaterial.uniforms['mFar'].value = camera3d.far;
+
+        // Bokeh composite material
+        dofBokehUniforms = THREE.UniformsUtils.clone(BokehShader.uniforms);
+        dofBokehUniforms['tColor'].value = dofColorRT.texture;
+        dofBokehUniforms['tDepth'].value = dofDepthRT.texture;
+        dofBokehUniforms['textureWidth'].value = w;
+        dofBokehUniforms['textureHeight'].value = h;
+        dofBokehUniforms['focalDepth'].value = cameraDistance;
+        dofBokehUniforms['focalLength'].value = 35;
+        dofBokehUniforms['fstop'].value = 2.8;
+        dofBokehUniforms['maxblur'].value = 1.0;
+        dofBokehUniforms['znear'].value = camera3d.near;
+        dofBokehUniforms['zfar'].value = camera3d.far;
+        dofBokehUniforms['shaderFocus'].value = 0;  // Use focalDepth uniform, not focusCoords
+        dofBokehUniforms['noise'].value = 1;
+        dofBokehUniforms['dithering'].value = 0.0001;
+
+        dofBokehMaterial = new THREE.ShaderMaterial({
+            uniforms: dofBokehUniforms,
+            vertexShader: BokehShader.vertexShader,
+            fragmentShader: BokehShader.fragmentShader,
+            defines: {
+                RINGS: 3,
+                SAMPLES: 4,
+            },
+        });
+
+        // Fullscreen quad in ortho scene
+        dofScene = new THREE.Scene();
+        dofCamera = new THREE.OrthographicCamera(w / -2, w / 2, h / 2, h / -2, 1, 10);
+        dofCamera.position.z = 2;
+        dofScene.add(dofCamera);
+        const quad = new THREE.Mesh(new THREE.PlaneGeometry(w, h), dofBokehMaterial);
+        dofScene.add(quad);
+
+        dofEnabled = true;
+        console.log('Depth of field enabled (BokehShader2)');
     }).catch(e => {
         console.log('Post-processing not available, skipping DoF:', e.message);
     });
@@ -508,8 +584,15 @@ function onWindowResize3D() {
     camera3d.aspect = container3d.clientWidth / container3d.clientHeight;
     camera3d.updateProjectionMatrix();
     renderer3d.setSize(container3d.clientWidth, container3d.clientHeight);
-    if (composer) {
-        composer.setSize(container3d.clientWidth, container3d.clientHeight);
+    if (dofEnabled) {
+        const w = container3d.clientWidth;
+        const h = container3d.clientHeight;
+        dofColorRT.setSize(w, h);
+        dofDepthRT.setSize(w, h);
+        if (dofBokehUniforms) {
+            dofBokehUniforms['textureWidth'].value = w;
+            dofBokehUniforms['textureHeight'].value = h;
+        }
     }
 }
 
