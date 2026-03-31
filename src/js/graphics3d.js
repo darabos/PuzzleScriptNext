@@ -127,8 +127,13 @@ let cameraDistance = CAMERA_DISTANCE;
 let cameraAngleX = 1.2;
 let cameraAngleY = 0.0;
 
+// Key light orbital angles
+let lightAzimuth = Math.atan2(0.6, 0.8);   // Horizontal angle around Y axis
+let lightElevation = Math.atan2(0.6, 1.0);  // Vertical angle above horizon
+
 // Mouse orbit controls state
 let isMouseDragging = false;
+let isLightDragging = false;  // Shift+drag moves the light
 let lastMouseX = 0;
 let lastMouseY = 0;
 const ORBIT_SENSITIVITY = 0.01;
@@ -658,7 +663,11 @@ function onMouseDown3D(e) {
     // Only respond to left mouse button
     if (e.button !== 0) return;
 
-    isMouseDragging = true;
+    if (e.shiftKey) {
+        isLightDragging = true;
+    } else {
+        isMouseDragging = true;
+    }
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
 }
@@ -667,19 +676,26 @@ function onMouseDown3D(e) {
  * Handle mouse move for orbital camera controls
  */
 function onMouseMove3D(e) {
-    if (!isMouseDragging) return;
+    if (!isMouseDragging && !isLightDragging) return;
 
     const deltaX = e.clientX - lastMouseX;
     const deltaY = e.clientY - lastMouseY;
 
-    // Update camera angles
-    cameraAngleY -= deltaX * ORBIT_SENSITIVITY;
-    cameraAngleX += deltaY * ORBIT_SENSITIVITY;
+    if (isLightDragging) {
+        // Shift+drag: move the key light
+        lightAzimuth -= deltaX * ORBIT_SENSITIVITY;
+        lightElevation = Math.max(0.05, Math.min(Math.PI / 2 - 0.05,
+            lightElevation - deltaY * ORBIT_SENSITIVITY));
+    } else {
+        // Normal drag: orbit camera
+        cameraAngleY -= deltaX * ORBIT_SENSITIVITY;
+        cameraAngleX += deltaY * ORBIT_SENSITIVITY;
 
-    // Clamp vertical angle to prevent flipping
-    const MIN_ANGLE = 0;
-    const MAX_ANGLE = Math.PI/2 - 0.1;
-    cameraAngleX = Math.max(MIN_ANGLE, Math.min(MAX_ANGLE, cameraAngleX));
+        // Clamp vertical angle to prevent flipping
+        const MIN_ANGLE = 0;
+        const MAX_ANGLE = Math.PI/2 - 0.1;
+        cameraAngleX = Math.max(MIN_ANGLE, Math.min(MAX_ANGLE, cameraAngleX));
+    }
 
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
@@ -691,6 +707,7 @@ function onMouseMove3D(e) {
  */
 function onMouseUp3D(e) {
     isMouseDragging = false;
+    isLightDragging = false;
 }
 
 /**
@@ -1839,8 +1856,12 @@ function redraw3D() {
         keyLight.shadow.camera.far = shadowSize * 15 * SPRITE_HEIGHT;
         keyLight.shadow.camera.updateProjectionMatrix();
 
-        // Position key light relative to level center (front-right-above)
-        keyLight.position.set(shadowSize * 0.8, shadowSize * 3 * SPRITE_HEIGHT, shadowSize * 0.6);
+        // Position key light relative to level center using orbital angles
+        const lightDist = shadowSize;
+        const lightX = lightDist * Math.cos(lightElevation) * Math.cos(lightAzimuth);
+        const lightZ = lightDist * Math.cos(lightElevation) * Math.sin(lightAzimuth);
+        const lightY = lightDist * Math.sin(lightElevation);
+        keyLight.position.set(lightX, lightY, lightZ);
         keyLight.target.position.set(0, 0, 0);
         keyLight.power = 20 * Math.pow(shadowSize, 0.5);  // Scale power with shadow area for consistent brightness
 
@@ -2007,21 +2028,6 @@ function toggle3DRenderer() {
     console.log('Rendering mode: ' + (window.use3DRenderer ? '3D' : '2D'));
 }
 
-// Keyboard shortcuts for camera control
-document.addEventListener('keydown', function(e) {
-    // Toggle 3D mode with Ctrl+3 or Cmd+3 (works even without renderer initialized)
-    if (e.key === '3' && (e.ctrlKey || e.metaKey)) {
-        toggle3DRenderer();
-        e.preventDefault();
-        return;
-    }
-
-    if (!window.use3DRenderer || !renderer3d) return;
-
-    // Only handle camera controls when not in text mode
-    if (typeof textMode !== 'undefined' && textMode) return;
-});
-
 // Auto-initialize 3D renderer when DOM is ready
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function() {
@@ -2034,4 +2040,5 @@ if (document.readyState === 'loading') {
 // Allow access from other files.
 window.redraw3D = redraw3D;
 window.snapshotLevelState = snapshotLevelState;
+window.toggle3DRenderer = toggle3DRenderer;
 window.use3DRenderer = true;
