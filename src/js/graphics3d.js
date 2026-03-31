@@ -1936,12 +1936,25 @@ function redraw3D() {
     // Remove meshes that are no longer needed
     endRedraw3D();
 
-    // Update dust bounds to match the visible level area
+    // Update dust bounds to match the visible level area, scaling existing positions
     if (dustParticles) {
         const shadowSize = Math.max(visibleWidth, visibleHeight) * state.sprite_size * 0.7;
-        dustBounds.x = shadowSize * 0.8;
-        dustBounds.y = shadowSize * 3 * SPRITE_HEIGHT;
-        dustBounds.z = shadowSize * 0.8;
+        const newBX = shadowSize * 0.8;
+        const newBY = shadowSize * 3 * SPRITE_HEIGHT;
+        const newBZ = shadowSize * 0.8;
+        if (dustBounds.x > 0 && dustBounds.y > 0 && dustBounds.z > 0) {
+            const scaleX = newBX / dustBounds.x;
+            const scaleY = newBY / dustBounds.y;
+            const scaleZ = newBZ / dustBounds.z;
+            for (let i = 0; i < DUST_COUNT; i++) {
+                dustPositions[i * 3]     *= scaleX;
+                dustPositions[i * 3 + 1] *= scaleY;
+                dustPositions[i * 3 + 2] *= scaleZ;
+            }
+        }
+        dustBounds.x = newBX;
+        dustBounds.y = newBY;
+        dustBounds.z = newBZ;
     }
 
     // Update dust motes
