@@ -50,22 +50,23 @@ function render3DScene() {
         renderer3d.autoClear = false;
         renderer3d.clear();
 
-        // Camera sees layers 0 (scene) and 1 (dust) for color pass
-        camera3d.layers.enable(1);
+        // Update dust DoF uniforms to match current focus
+        if (dustParticles) {
+            dustParticles.material.uniforms.uFocusDistance.value = cameraDistance;
+        }
 
-        // 1. Render scene color into texture (all layers)
+        // 1. Render scene color into texture (layer 0 only — no dust)
+        camera3d.layers.set(0);
         renderer3d.setRenderTarget(dofColorRT);
         renderer3d.clear();
         renderer3d.render(scene3d, camera3d);
 
-        // 2. Render linear depth into texture (layer 0 only — exclude dust)
-        camera3d.layers.disable(1);
+        // 2. Render linear depth into texture (layer 0 only — no dust)
         scene3d.overrideMaterial = dofDepthMaterial;
         renderer3d.setRenderTarget(dofDepthRT);
         renderer3d.clear();
         renderer3d.render(scene3d, camera3d);
         scene3d.overrideMaterial = null;
-        camera3d.layers.enable(1);
 
         // 3. Update focus distance and render bokeh composite to screen
         // BokehDepthShader encodes depth as 1-smoothstep(near,far,viewZ).
@@ -83,6 +84,14 @@ function render3DScene() {
         renderer3d.setRenderTarget(null);
         renderer3d.render(dofScene, dofCamera);
 
+        // 4. Render dust on top (layer 1 only — with its own per-particle DoF)
+        camera3d.layers.set(1);
+        renderer3d.clearDepth();  // Clear depth so dust isn't blocked by the fullscreen quad
+        renderer3d.render(scene3d, camera3d);
+
+        // Restore default layers
+        camera3d.layers.set(0);
+        camera3d.layers.enable(1);
         renderer3d.autoClear = true;
     } else {
         renderer3d.render(scene3d, camera3d);
@@ -159,26 +168,56 @@ function initDustParticles() {
         uniforms: {
             uColor: { value: new THREE.Color(0xffeedd) },
             uSize: { value: 2.5 * window.devicePixelRatio },
+            uFocusDistance: { value: 100.0 },
+            uFocalLength: { value: 35.0 },
+            uFstop: { value: 2.8 },
+            uMaxBlur: { value: 80.0 },
         },
         vertexShader: `
             attribute float aOpacity;
             varying float vOpacity;
+            varying float vDofBlur;
             uniform float uSize;
+            uniform float uFocusDistance;
+            uniform float uFocalLength;
+            uniform float uFstop;
+            uniform float uMaxBlur;
             void main() {
                 vOpacity = aOpacity;
                 vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-                gl_PointSize = uSize * (80.0 / -mvPosition.z);
+                float viewZ = -mvPosition.z;
+
+                // Physically-based circle of confusion (matches BokehShader2 formula)
+                float f = uFocalLength;          // focal length mm
+                float d = uFocusDistance * 1000.0; // focus plane mm
+                float o = viewZ * 1000.0;         // particle depth mm
+                float a = (o * f) / (o - f);
+                float b = (d * f) / (d - f);
+                float c = (d - f) / (d * uFstop * 0.03); // 0.03 = CoC diameter (35mm film)
+                float blur = clamp(abs(a - b) * c, 0.0, 1.0);
+
+                // Grow point size with blur, and pass blur to fragment shader
+                float baseSize = uSize * (80.0 / viewZ);
+                gl_PointSize = baseSize * (1.0 + blur * uMaxBlur);
+                vOpacity = vOpacity * 8. / gl_PointSize;  // Dim more for larger (blurrier) particles to conserve energy
+                vDofBlur = blur;
                 gl_Position = projectionMatrix * mvPosition;
             }
         `,
         fragmentShader: `
             uniform vec3 uColor;
             varying float vOpacity;
+            varying float vDofBlur;
             void main() {
-                // Soft circle
+                // Soft circle — gets softer/more diffuse when blurred
                 float d = length(gl_PointCoord - vec2(0.5));
                 if (d > 0.5) discard;
-                float alpha = smoothstep(0.5, 0.15, d) * vOpacity * 0.6;
+                // Sharpen edge for in-focus, spread for out-of-focus
+                float edgeSoft = mix(0.15, 0.45, vDofBlur);
+                float shape = smoothstep(0.5, edgeSoft, d);
+                // Reduce peak opacity for blurred particles (energy conservation)
+                float blurDim = 1.0 / (1.0 + vDofBlur * 6.);
+                float alpha = shape * vOpacity * 0.6 * blurDim;
                 gl_FragColor = vec4(uColor, alpha);
             }
         `,
