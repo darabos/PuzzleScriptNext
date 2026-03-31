@@ -813,8 +813,8 @@ function getOrCreateSpriteGeometry(spriteIndex) {
 
     const halfSize = CUBE_SIZE / 2;
     const halfSizeVertical = SPRITE_HEIGHT * CUBE_SIZE * state.sprite_size / 2;
-    const bevel = CUBE_SIZE * 0.25;  // Bevel size for rounding
-    const uvScale = 0.1;  // Scale factor for UV tiling
+    const bevel = CUBE_SIZE * 0.3;  // Bevel size for rounding
+    const uvScale = 0.2;  // Scale factor for UV tiling
 
     // Helper to add a vertex with UV based on position
     function addVertex(x, y, z, nx, ny, nz, color) {
