@@ -128,8 +128,8 @@ let cameraAngleX = 1.2;
 let cameraAngleY = 0.0;
 
 // Key light orbital angles
-let lightAzimuth = Math.atan2(0.6, 0.8);   // Horizontal angle around Y axis
-let lightElevation = Math.atan2(0.6, 1.0);  // Vertical angle above horizon
+let lightAzimuth = 0.3;   // Horizontal angle around Y axis
+let lightElevation = 0.4;  // Vertical angle above horizon
 
 // Mouse orbit controls state
 let isMouseDragging = false;
@@ -330,8 +330,11 @@ function addInstancedUvRotation(material) {
             #endif`
         );
         shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <color_fragment>', '');
+        shader.fragmentShader = shader.fragmentShader.replace(
             '#include <map_fragment>',
             `
+            #include <color_fragment>
             #ifdef USE_MAP
             {
                 vec2 rotatedUv = vMapUv * ${uvScale} + vec2(vUvShift, 0.);
@@ -342,7 +345,7 @@ function addInstancedUvRotation(material) {
                     rotatedUv.x * uvSin + rotatedUv.y * uvCos
                 );
                 vec4 texelColor = texture2D( map, rotatedUv );
-                diffuseColor.rgb = mix(diffuseColor.rgb, texelColor.rgb, pow(texelColor.a, 2.)*1.5);
+                diffuseColor.rgb = mix(diffuseColor.rgb, texelColor.rgb, min(pow(texelColor.a, 6.), 0.2));
             }
             #endif
             `
@@ -576,7 +579,7 @@ function init3DRenderer() {
         dofBokehUniforms['textureWidth'].value = w;
         dofBokehUniforms['textureHeight'].value = h;
         dofBokehUniforms['focalDepth'].value = cameraDistance;
-        dofBokehUniforms['focalLength'].value = 35;
+        dofBokehUniforms['focalLength'].value = 25;
         dofBokehUniforms['fstop'].value = 2.8;
         dofBokehUniforms['maxblur'].value = 1.0;
         dofBokehUniforms['znear'].value = camera3d.near;
@@ -814,7 +817,7 @@ function getOrCreateSpriteGeometry(spriteIndex) {
     const halfSize = CUBE_SIZE / 2;
     const halfSizeVertical = SPRITE_HEIGHT * CUBE_SIZE * state.sprite_size / 2;
     const bevel = CUBE_SIZE * 0.3;  // Bevel size for rounding
-    const uvScale = 0.2;  // Scale factor for UV tiling
+    const uvScale = 0.1;  // Scale factor for UV tiling
 
     // Helper to add a vertex with UV based on position
     function addVertex(x, y, z, nx, ny, nz, color) {
@@ -1857,7 +1860,7 @@ function redraw3D() {
         keyLight.shadow.camera.updateProjectionMatrix();
 
         // Position key light relative to level center using orbital angles
-        const lightDist = shadowSize;
+        const lightDist = shadowSize * 1.4;
         const lightX = lightDist * Math.cos(lightElevation) * Math.cos(lightAzimuth);
         const lightZ = lightDist * Math.cos(lightElevation) * Math.sin(lightAzimuth);
         const lightY = lightDist * Math.sin(lightElevation);
